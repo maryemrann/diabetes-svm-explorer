@@ -1,0 +1,5 @@
+﻿venv/
+__pycache__/
+*.joblib
+patch_app.py
+fix_app.py
