@@ -14,12 +14,12 @@ st.set_page_config(page_title="Diabetes Risk Explorer", layout="wide")
 FEATURES = ["Pregnancies", "Glucose", "BloodPressure", "SkinThickness",
             "Insulin", "BMI", "DiabetesPedigreeFunction", "Age"]
 
-PURPLE = "#5B3FD0"
+ACCENT = "#E8613B"
 INK = "#2B2147"
 BLUE = "#3A66D4"
 ORANGE = "#E8613B"
 RISK_CMAP = LinearSegmentedColormap.from_list(
-    "risk", ["#DCE8FF", "#F6F0FF", "#FFD9C9"])
+    "risk", ["#DCE8FF", "#FFF3EA", "#FFD9C9"])
 CLASS_CMAP = LinearSegmentedColormap.from_list("cls", ["#DCE8FF", "#FFD9C9"])
 
 CSS = """
@@ -34,9 +34,9 @@ h1, h2, h3, h4 { color: #2B2147; font-weight: 800; }
 .stApp p.hero-sub { font-size: 1.05rem; color: #5E5478; margin: 4px 0 18px 0; }
 button[data-baseweb="tab"] { font-weight: 700; font-size: 1rem; }
 .st-key-controls, .st-key-sidecard, .st-key-mapcard {
-  background: #FFFFFF; border: 2px solid #E8DDF8; border-radius: 28px; padding: 18px 22px;
+  background: #FFFFFF; border: 2px solid #F6DCCB; border-radius: 28px; padding: 18px 22px;
 }
-.st-key-explore { background: #FFFFFF; border: 2px solid #E8DDF8; border-radius: 28px; padding: 18px 22px; }
+.st-key-explore { background: #FFFFFF; border: 2px solid #F6DCCB; border-radius: 28px; padding: 18px 22px; }
 .risk-card { border-radius: 28px; padding: 22px 28px; display: flex; align-items: center; gap: 26px; margin-bottom: 16px; }
 .ring { width: 140px; height: 140px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .ring-inner { width: 106px; height: 106px; border-radius: 50%; background: #FFFFFF; display: flex; flex-direction: column; align-items: center; justify-content: center; }
@@ -46,14 +46,78 @@ button[data-baseweb="tab"] { font-weight: 700; font-size: 1rem; }
 .risk-msg { font-size: 1.05rem; font-weight: 600; line-height: 1.45; margin: 8px 0 4px 0; }
 .risk-note { font-size: 0.82rem; color: #5E5478; }
 .row { display: flex; justify-content: space-between; font-weight: 600; padding: 4px 0; }
-.row b { color: #3F27A8; font-weight: 800; }
+.row b { color: #B9421F; font-weight: 800; }
 .stat { margin-bottom: 12px; }
 .stat-label { font-size: 0.82rem; color: #5E5478; }
 .stat-val { font-size: 1.6rem; font-weight: 800; line-height: 1.1; }
 .foot { font-size: 0.82rem; color: #5E5478; margin-top: 26px; }
+.callout { background: #FCE9DF; border-radius: 18px; padding: 14px 18px; font-weight: 600; margin: 6px 0 16px 0; color: #2B2147; }
+.tbl-wrap { max-height: 460px; overflow: auto; border: 2px solid #F6DCCB; border-radius: 18px; background: #FFFFFF; margin-bottom: 14px; }
+.tbl { border-collapse: collapse; width: 100%; font-size: 0.92rem; color: #2B2147; background: #FFFFFF; }
+.tbl th { background: #FCE9DF; text-align: left; padding: 9px 14px; position: sticky; top: 0; font-weight: 800; }
+.tbl td { padding: 8px 14px; border-top: 1px solid #F6DCCB; }
+/* Keep the light look even when the viewer's device is in dark mode */
+:root { color-scheme: light; }
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] { background-color: #FBF6EE !important; }
+[data-testid="stWidgetLabel"] p, [data-testid="stCheckbox"] p, [data-testid="stExpander"] summary p,
+[data-testid="stMetric"] *, [data-testid="stMarkdownContainer"] p { color: #2B2147; }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: #5E5478 !important; }
+.pill { color: #FFFFFF !important; }
+button[data-baseweb="tab"] p { color: #2B2147 !important; }
+button[data-baseweb="tab"][aria-selected="true"] p { color: #E8613B !important; }
+[data-baseweb="tab-highlight"] { background-color: #E8613B !important; }
+[data-baseweb="tab-border"] { background-color: #F6DCCB !important; }
+[data-baseweb="select"] > div { background-color: #FCE9DF !important; border-color: #F6DCCB !important; }
+[data-baseweb="select"] * { color: #2B2147 !important; }
+[data-baseweb="select"] svg { fill: #2B2147 !important; }
+[data-baseweb="popover"] ul, [data-baseweb="popover"] [data-baseweb="menu"] { background-color: #FFFFFF !important; }
+[data-baseweb="popover"] li, [data-baseweb="popover"] li * { color: #2B2147 !important; background-color: #FFFFFF; }
+[data-baseweb="popover"] li:hover, [data-baseweb="popover"] li:hover * { background-color: #FCE9DF !important; }
+[data-baseweb="input"], [data-testid="stNumberInput"] input, [data-testid="stNumberInput"] button { background-color: #FCE9DF !important; color: #2B2147 !important; }
+[data-testid="stExpander"] details { background-color: #FFFFFF !important; border-color: #F6DCCB !important; }
+[data-testid="stExpander"] summary { color: #2B2147 !important; }
+[data-testid="stExpander"] summary svg { fill: #2B2147 !important; color: #2B2147 !important; }
+[data-testid="stSliderThumbValue"] p { color: #E8613B !important; }
+[data-testid="stSliderTickBar"] p { color: #5E5478 !important; }
+[data-testid="stSlider"] [class*="e13xtgje3"] { background-color: #E8613B !important; }
+[data-testid="stTab"] p { color: #2B2147 !important; }
+[data-testid="stTab"][aria-selected="true"] p { color: #E8613B !important; }
+[data-testid="stSelectbox"] [role="group"], [data-testid="stNumberInput"] [role="group"],
+[data-testid="stNumberInputContainer"] { background-color: #FCE9DF !important; border-color: #F6DCCB !important; }
+[data-testid="stSelectbox"] input, [data-testid="stSelectbox"] button,
+[data-testid="stNumberInput"] input, [data-testid="stNumberInput"] button { color: #2B2147 !important; -webkit-text-fill-color: #2B2147; }
+[data-testid="stSelectbox"] svg, [data-testid="stNumberInput"] svg { fill: #2B2147 !important; color: #2B2147 !important; }
+[role="listbox"] { background-color: #FFFFFF !important; }
+[role="option"] { color: #2B2147 !important; background-color: #FFFFFF !important; }
+[role="option"][data-hovered="true"], [role="option"][data-focused="true"], [role="option"]:hover { background-color: #FCE9DF !important; }
+.tbl, .tbl th, .tbl td { border-left: none !important; border-right: none !important; }
+.tbl th { border-top: none !important; border-bottom: 1px solid #F6DCCB !important; }
+.tbl td { border-bottom: none !important; border-top: 1px solid #F6DCCB !important; }
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
+
+# If the device is in dark mode and the theme file was not applied, the slider
+# track would keep Streamlit's default dark-theme red. Keep it in the accent color.
+try:
+    if st.context.theme.type == "dark":
+        st.markdown('<style>[data-testid="stSlider"] [class*="e13xtgje5"] '
+                    '{ filter: hue-rotate(0deg); }</style>',
+                    unsafe_allow_html=True)
+except Exception:
+    pass
+
+
+def html_table(df, index=False):
+    """Render a table as plain HTML so it keeps the light look in any theme."""
+    body = df.to_html(index=index, na_rep="-", border=0, classes="tbl",
+                      float_format=lambda v: f"{v:g}")
+    return '<div class="tbl-wrap">' + body.replace("\n", "") + "</div>"
+
+
+def callout(text):
+    st.markdown(f'<div class="callout">{text}</div>', unsafe_allow_html=True)
+
 
 
 # ----------------------------------------------------------------- data/model
@@ -134,7 +198,7 @@ def risk_map(model, row, glucose, bmi, X_train, y_train):
                edgecolor="white", linewidths=0.6, label="Negative patients")
     ax.scatter(X_train["Glucose"][~neg], X_train["BMI"][~neg], s=16, c=ORANGE,
                edgecolor="white", linewidths=0.6, label="Positive patients")
-    ax.scatter([glucose], [bmi], marker="*", s=520, c=PURPLE,
+    ax.scatter([glucose], [bmi], marker="*", s=520, c="#2B2147",
                edgecolor="white", linewidths=1.6, zorder=5,
                label="This patient")
     ax.set_xlim(40, 250)
@@ -242,7 +306,7 @@ with tab1:
                 f'<b>{p_b * 100:.0f}%</b></div>'
                 f'<div class="row"><span>Both</span>'
                 f'<b>{p_both * 100:.0f}%</b></div>'
-                f'<hr style="border:none;border-top:2px solid #E8DDF8;'
+                f'<hr style="border:none;border-top:2px solid #F6DCCB;'
                 f'margin:14px 0">'
                 f'<h4 style="margin:0 0 10px 0">Report card</h4>'
                 f'<div class="stat"><div class="stat-label">Catches '
@@ -323,7 +387,7 @@ with tab2:
 # ------------------------------------------------------------- Tab 3: Results
 with tab3:
     st.subheader("Kernel comparison (default settings: C=1, gamma=scale)")
-    st.dataframe(compare_kernels(), hide_index=True)
+    st.markdown(html_table(compare_kernels()), unsafe_allow_html=True)
 
     st.subheader("Final model on the held-out test set")
     fm = final_metrics()
@@ -333,10 +397,11 @@ with tab3:
     c.metric("Recall", f"{fm['Recall']:.3f}")
     d.metric("F1-score", f"{fm['F1']:.3f}")
     st.write("Confusion matrix")
-    st.dataframe(pd.DataFrame(
+    st.markdown(html_table(pd.DataFrame(
         fm["cm"],
         index=["Actual Negative", "Actual Positive"],
-        columns=["Predicted Negative", "Predicted Positive"]))
+        columns=["Predicted Negative", "Predicted Positive"]), index=True),
+        unsafe_allow_html=True)
     st.caption("The first table uses default settings; the second uses the "
                "tuned configuration (RBF, C=100, gamma=0.001, balanced).")
 
@@ -346,7 +411,7 @@ with tab4:
     try:
         table = pd.read_csv("gridsearch_results.csv")
         best = table.iloc[0]
-        st.success(
+        callout(
             f"Best configuration: kernel={best['kernel']}, C={best['C']}, "
             f"gamma={best['gamma']}, class_weight={best['class_weight']} "
             f"| CV F1={best['cv_f1']:.3f}, CV recall={best['cv_recall']:.3f}, "
@@ -354,9 +419,9 @@ with tab4:
         choice = st.selectbox("Filter by kernel",
                               ["all", "linear", "rbf", "poly"])
         shown = table if choice == "all" else table[table["kernel"] == choice]
-        st.dataframe(shown.round(3), hide_index=True)
+        st.markdown(html_table(shown.round(3)), unsafe_allow_html=True)
     except FileNotFoundError:
-        st.warning("gridsearch_results.csv not found. Run grid_search.py first.")
+        callout("gridsearch_results.csv not found. Run grid_search.py first.")
 
 st.markdown('<p class="foot">Pima Indians Diabetes Dataset, Support Vector '
             'Machine. For learning only; it does not replace professional '
