@@ -1,7 +1,7 @@
-﻿import joblib
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
 import streamlit as st
 from sklearn.svm import SVC
 from sklearn.pipeline import Pipeline
@@ -9,17 +9,63 @@ from sklearn.metrics import (accuracy_score, precision_score, recall_score,
                              f1_score, confusion_matrix)
 from preprocess import load_data, get_splits, build_preprocessor
 
-st.set_page_config(page_title="Diabetes Prediction - SVM Kernel Explorer",
-                   layout="wide")
+st.set_page_config(page_title="Diabetes Risk Explorer", layout="wide")
 
 FEATURES = ["Pregnancies", "Glucose", "BloodPressure", "SkinThickness",
             "Insulin", "BMI", "DiabetesPedigreeFunction", "Age"]
-ZERO_AS_MISSING = ["Glucose", "BloodPressure", "SkinThickness",
-                   "Insulin", "BMI"]
+
+PURPLE = "#5B3FD0"
+INK = "#2B2147"
+BLUE = "#3A66D4"
+ORANGE = "#E8613B"
+RISK_CMAP = LinearSegmentedColormap.from_list(
+    "risk", ["#DCE8FF", "#F6F0FF", "#FFD9C9"])
+CLASS_CMAP = LinearSegmentedColormap.from_list("cls", ["#DCE8FF", "#FFD9C9"])
+
+CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;800&display=swap');
+html, body, .stApp, .stApp p, .stApp label, .stApp li, .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp button, .stApp input, .stApp textarea, .stApp [data-testid="stMarkdownContainer"] { font-family: 'Nunito', sans-serif; }
+.stApp { background: #FBF6EE; color: #2B2147; }
+header[data-testid="stHeader"] { background: transparent; }
+.block-container { padding-top: 2.2rem; max-width: 1280px; }
+h1, h2, h3, h4 { color: #2B2147; font-weight: 800; }
+.stApp p.hero-title { font-size: 2.3rem; font-weight: 800; margin: 0; line-height: 1.15; }
+.stApp p.hero-sub { font-size: 1.05rem; color: #5E5478; margin: 4px 0 18px 0; }
+button[data-baseweb="tab"] { font-weight: 700; font-size: 1rem; }
+.st-key-controls, .st-key-sidecard, .st-key-mapcard {
+  background: #FFFFFF; border: 2px solid #E8DDF8; border-radius: 28px; padding: 18px 22px;
+}
+.st-key-explore { background: #FFFFFF; border: 2px solid #E8DDF8; border-radius: 28px; padding: 18px 22px; }
+.risk-card { border-radius: 28px; padding: 22px 28px; display: flex; align-items: center; gap: 26px; margin-bottom: 16px; }
+.ring { width: 140px; height: 140px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.ring-inner { width: 106px; height: 106px; border-radius: 50%; background: #FFFFFF; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.pct { font-size: 2rem; font-weight: 800; line-height: 1; }
+.pct-label { font-size: 0.75rem; color: #5E5478; font-weight: 600; }
+.pill { display: inline-block; color: #FFFFFF; font-weight: 800; font-size: 0.9rem; padding: 5px 14px; border-radius: 999px; }
+.risk-msg { font-size: 1.05rem; font-weight: 600; line-height: 1.45; margin: 8px 0 4px 0; }
+.risk-note { font-size: 0.82rem; color: #5E5478; }
+.row { display: flex; justify-content: space-between; font-weight: 600; padding: 4px 0; }
+.row b { color: #3F27A8; font-weight: 800; }
+.stat { margin-bottom: 12px; }
+.stat-label { font-size: 0.82rem; color: #5E5478; }
+.stat-val { font-size: 1.6rem; font-weight: 800; line-height: 1.1; }
+.foot { font-size: 0.82rem; color: #5E5478; margin-top: 26px; }
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------- data/model
+@st.cache_data
+def get_data():
+    df = load_data("diabetes.csv")
+    return get_splits(df)
 
 
 @st.cache_resource
 def load_model():
+    """Train the final model (RBF, C=100, gamma=0.001, balanced) on startup."""
     X_train, X_test, y_train, y_test = get_data()
     model = Pipeline([
         ("pre", build_preprocessor()),
@@ -32,9 +78,16 @@ def load_model():
 
 
 @st.cache_data
-def get_data():
-    df = load_data("diabetes.csv")
-    return get_splits(df)
+def final_metrics():
+    _, X_test, _, y_test = get_data()
+    pred = load_model().predict(X_test)
+    return {
+        "Accuracy": accuracy_score(y_test, pred),
+        "Precision": precision_score(y_test, pred),
+        "Recall": recall_score(y_test, pred),
+        "F1": f1_score(y_test, pred),
+        "cm": confusion_matrix(y_test, pred),
+    }
 
 
 @st.cache_data
@@ -58,74 +111,169 @@ def compare_kernels():
     return pd.DataFrame(rows).round(3)
 
 
-st.title("Diabetes Prediction with SVM Kernel Explorer")
-st.caption("Pima Indians Diabetes Dataset | Support Vector Machine | "
-           "Educational tool, not a medical diagnosis.")
+def probability(model, row):
+    return float(model.predict_proba(row)[0, 1])
 
-tab1, tab2, tab3, tab4 = st.tabs([
-    "Prediction", "Kernel Explorer", "Model Evaluation", "Tuning Results"
-])
 
-# ---------------------------------------------------------------- Tab 1
+def risk_map(model, row, glucose, bmi, X_train, y_train):
+    gx = np.linspace(40, 250, 70)
+    by = np.linspace(15, 60, 50)
+    GX, BY = np.meshgrid(gx, by)
+    grid = pd.concat([row] * GX.size, ignore_index=True)
+    grid["Glucose"] = GX.ravel()
+    grid["BMI"] = BY.ravel()
+    P = model.predict_proba(grid)[:, 1].reshape(GX.shape)
+
+    fig, ax = plt.subplots(figsize=(7.4, 4.3))
+    ax.imshow(P, origin="lower", extent=[40, 250, 15, 60], aspect="auto",
+              cmap=RISK_CMAP, vmin=0, vmax=1)
+    ax.contour(GX, BY, P, levels=[0.5], colors=INK, linestyles="--",
+               linewidths=1.8)
+    neg = y_train.values == 0
+    ax.scatter(X_train["Glucose"][neg], X_train["BMI"][neg], s=16, c=BLUE,
+               edgecolor="white", linewidths=0.6, label="Negative patients")
+    ax.scatter(X_train["Glucose"][~neg], X_train["BMI"][~neg], s=16, c=ORANGE,
+               edgecolor="white", linewidths=0.6, label="Positive patients")
+    ax.scatter([glucose], [bmi], marker="*", s=520, c=PURPLE,
+               edgecolor="white", linewidths=1.6, zorder=5,
+               label="This patient")
+    ax.set_xlim(40, 250)
+    ax.set_ylim(15, 60)
+    ax.set_xlabel("Glucose (mg/dL)")
+    ax.set_ylabel("BMI")
+    for s in ["top", "right"]:
+        ax.spines[s].set_visible(False)
+    ax.legend(loc="upper left", frameon=True, fontsize=8)
+    fig.tight_layout()
+    return fig
+
+
+# --------------------------------------------------------------------- header
+st.markdown('<p class="hero-title">How risky is this profile?</p>'
+            '<p class="hero-sub">Play with the sliders and watch the model '
+            'change its mind. Educational tool, not a medical diagnosis.</p>',
+            unsafe_allow_html=True)
+
+tab1, tab2, tab3, tab4 = st.tabs(
+    ["Predict", "Explore kernels", "Results", "Tuning"])
+
+# ---------------------------------------------------------------- Tab 1: Predict
 with tab1:
-    st.subheader("Patient information")
-    st.caption("Enter 0 for Glucose, Blood Pressure, Skin Thickness, Insulin "
-               "or BMI if the value is unknown. It will be treated as missing.")
-
-    c1, c2 = st.columns(2)
-    with c1:
-        preg = st.number_input("Pregnancies", 0, 20, 1, step=1)
-        glucose = st.number_input("Glucose (mg/dL)", 0.0, 300.0, 120.0)
-        bp = st.number_input("Blood Pressure (mm Hg)", 0.0, 200.0, 70.0)
-        skin = st.number_input("Skin Thickness (mm)", 0.0, 100.0, 20.0)
-    with c2:
-        insulin = st.number_input("Insulin (mu U/ml)", 0.0, 900.0, 80.0)
-        bmi = st.number_input("BMI", 0.0, 70.0, 28.0)
-        dpf = st.number_input("Diabetes Pedigree Function", 0.0, 2.5, 0.4,
-                              step=0.01, format="%.3f")
-        age = st.number_input("Age (years)", 1, 120, 33, step=1)
-
-    if st.button("Predict", type="primary"):
-        model = load_model()
-        values = [preg, glucose, bp, skin, insulin, bmi, dpf, age]
-        row = pd.DataFrame([values], columns=FEATURES).astype(float)
-        row[ZERO_AS_MISSING] = row[ZERO_AS_MISSING].replace(0, np.nan)
-
-        pred = int(model.predict(row)[0])
-        proba = float(model.predict_proba(row)[0, 1])
-
-        if pred == 1:
-            st.error("Predicted class: Diabetes Positive")
-        else:
-            st.success("Predicted class: Diabetes Negative")
-        st.metric("Estimated probability of Diabetes Positive",
-                  f"{proba * 100:.1f}%")
-        st.progress(min(max(proba, 0.0), 1.0))
-        st.caption("The probability is an estimate produced by the model "
-                   "(Platt scaling) and is not a medically validated risk "
-                   "score. It may not always agree exactly with the predicted "
-                   "class.")
-
-# ---------------------------------------------------------------- Tab 2
-with tab2:
-    st.subheader("SVM Kernel Explorer")
+    model = load_model()
     X_train, X_test, y_train, y_test = get_data()
+    left, mid, right = st.columns([1.05, 2.3, 1.0], gap="medium")
 
-    left, right = st.columns([1, 2])
     with left:
-        kernel = st.selectbox("Kernel", ["linear", "rbf", "poly"], index=1)
-        C = st.select_slider("C (regularization)",
-                             options=[0.01, 0.1, 1, 10, 100, 1000], value=1)
-        gamma = st.select_slider("Gamma", options=[0.001, 0.01, 0.1, 1, 10],
-                                 value=0.1, disabled=(kernel == "linear"))
-        degree = st.slider("Polynomial degree", 2, 5, 3,
-                           disabled=(kernel != "poly"))
-        balanced = st.checkbox("class_weight = balanced", value=True)
-        f1_name = st.selectbox("Feature 1 (x-axis)", FEATURES, index=1)
-        f2_options = [f for f in FEATURES if f != f1_name]
-        f2_default = f2_options.index("BMI") if "BMI" in f2_options else 0
-        f2_name = st.selectbox("Feature 2 (y-axis)", f2_options,
-                               index=f2_default)
+        with st.container(key="controls"):
+            st.subheader("Your patient")
+            glucose = st.slider("Glucose (mg/dL)", 40, 250, 120)
+            bmi = st.slider("BMI", 15.0, 60.0, 28.0, 0.5)
+            age = st.slider("Age (years)", 18, 90, 33)
+            bp = st.slider("Blood pressure (mm Hg)", 40, 140, 70)
+            ped = st.slider("Family history score", 0.0, 2.5, 0.4, 0.05)
+            with st.expander("More inputs"):
+                preg = st.number_input("Pregnancies", 0, 20, 1)
+                skin = st.slider("Skin thickness (mm)", 5, 100, 29)
+                skin_unknown = st.checkbox("Skin thickness unknown")
+                insulin = st.slider("Insulin (mu U/ml)", 10, 900, 125)
+                insulin_unknown = st.checkbox("Insulin unknown")
+
+    row = pd.DataFrame([{
+        "Pregnancies": preg,
+        "Glucose": glucose,
+        "BloodPressure": bp,
+        "SkinThickness": np.nan if skin_unknown else skin,
+        "Insulin": np.nan if insulin_unknown else insulin,
+        "BMI": bmi,
+        "DiabetesPedigreeFunction": ped,
+        "Age": age,
+    }], columns=FEATURES).astype(float)
+
+    p = probability(model, row)
+    positive = int(model.predict(row)[0]) == 1
+    color = ORANGE if positive else "#2F8F6B"
+    bg = "#FFE9DC" if positive else "#E3F4EC"
+    label = "Diabetes Positive" if positive else "Diabetes Negative"
+    msg = ("The model leans positive. Drag glucose or BMI down and watch the "
+           "star slide toward the blue side." if positive else
+           "The model leans negative. Push glucose or BMI up and watch the "
+           "star move toward the orange side.")
+
+    with mid:
+        st.markdown(
+            f'<div class="risk-card" style="background:{bg}">'
+            f'<div class="ring" style="background: conic-gradient({color} '
+            f'{p * 360:.0f}deg, #FFFFFF 0deg)"><div class="ring-inner">'
+            f'<span class="pct">{p * 100:.0f}%</span>'
+            f'<span class="pct-label">risk</span></div></div>'
+            f'<div><span class="pill" style="background:{color}">{label}'
+            f'</span><p class="risk-msg">{msg}</p>'
+            f'<span class="risk-note">Estimated probability from the model '
+            f'(Platt scaling). Not a medically validated risk score, and it '
+            f'may not always agree exactly with the predicted class.</span>'
+            f'</div></div>', unsafe_allow_html=True)
+
+        with st.container(key="mapcard"):
+            st.subheader("Where the star lands")
+            fig = risk_map(model, row, glucose, bmi, X_train, y_train)
+            st.pyplot(fig)
+            plt.close(fig)
+            st.caption("Glucose across, BMI up. The dashed line is the 50% "
+                       "risk line. Only two features are drawn; the other "
+                       "six stay at this patient's values.")
+
+    with right:
+        def variant(**changes):
+            r = row.copy()
+            for k, v in changes.items():
+                r[k] = v
+            return probability(model, r)
+
+        p_g = variant(Glucose=max(40, glucose - 20))
+        p_b = variant(BMI=max(15, bmi - 5))
+        p_both = variant(Glucose=max(40, glucose - 20), BMI=max(15, bmi - 5))
+        fm = final_metrics()
+        with st.container(key="sidecard"):
+            st.subheader("What if...")
+            st.markdown(
+                f'<div class="row"><span>Glucose -20</span>'
+                f'<b>{p_g * 100:.0f}%</b></div>'
+                f'<div class="row"><span>BMI -5</span>'
+                f'<b>{p_b * 100:.0f}%</b></div>'
+                f'<div class="row"><span>Both</span>'
+                f'<b>{p_both * 100:.0f}%</b></div>'
+                f'<hr style="border:none;border-top:2px solid #E8DDF8;'
+                f'margin:14px 0">'
+                f'<h4 style="margin:0 0 10px 0">Report card</h4>'
+                f'<div class="stat"><div class="stat-label">Catches '
+                f'diabetics (recall)</div><div class="stat-val">'
+                f'{fm["Recall"] * 100:.0f}%</div></div>'
+                f'<div class="stat"><div class="stat-label">Overall '
+                f'accuracy</div><div class="stat-val">'
+                f'{fm["Accuracy"] * 100:.0f}%</div></div>'
+                f'<div class="stat"><div class="stat-label">Model</div>'
+                f'<div style="font-weight:800">RBF, C 100, balanced</div>'
+                f'</div>', unsafe_allow_html=True)
+
+# ------------------------------------------------------- Tab 2: Explore kernels
+with tab2:
+    X_train, X_test, y_train, y_test = get_data()
+    c_left, c_right = st.columns([1, 2.2], gap="medium")
+    with c_left:
+        with st.container(key="explore"):
+            kernel = st.selectbox("Kernel", ["linear", "rbf", "poly"], index=1)
+            C = st.select_slider("C (regularization)",
+                                 options=[0.01, 0.1, 1, 10, 100, 1000], value=1)
+            gamma = st.select_slider("Gamma",
+                                     options=[0.001, 0.01, 0.1, 1, 10],
+                                     value=0.1, disabled=(kernel == "linear"))
+            degree = st.slider("Polynomial degree", 2, 5, 3,
+                               disabled=(kernel != "poly"))
+            balanced = st.checkbox("class_weight = balanced", value=True)
+            f1_name = st.selectbox("Feature 1 (x-axis)", FEATURES, index=1)
+            f2_options = [f for f in FEATURES if f != f1_name]
+            f2_name = st.selectbox("Feature 2 (y-axis)", f2_options,
+                                   index=f2_options.index("BMI"))
 
     cols = [f1_name, f2_name]
     pre = build_preprocessor()
@@ -143,56 +291,56 @@ with tab2:
                          np.linspace(y_min, y_max, 250))
     Z = clf.predict(np.c_[xx.ravel(), yy.ravel()]).reshape(xx.shape)
 
-    with right:
-        fig, ax = plt.subplots(figsize=(7, 5))
-        ax.contourf(xx, yy, Z, alpha=0.25, cmap="coolwarm")
-        ax.scatter(Xs[y == 0, 0], Xs[y == 0, 1], c="#3b4cc0", edgecolor="k",
-                   s=18, label="Negative")
-        ax.scatter(Xs[y == 1, 0], Xs[y == 1, 1], c="#b40426", edgecolor="k",
-                   s=18, label="Positive")
+    with c_right:
+        fig, ax = plt.subplots(figsize=(7.4, 4.6))
+        ax.contourf(xx, yy, Z, levels=[-0.5, 0.5, 1.5], cmap=CLASS_CMAP)
+        ax.scatter(Xs[y == 0, 0], Xs[y == 0, 1], c=BLUE, edgecolor="white",
+                   linewidths=0.6, s=18, label="Negative")
+        ax.scatter(Xs[y == 1, 0], Xs[y == 1, 1], c=ORANGE, edgecolor="white",
+                   linewidths=0.6, s=18, label="Positive")
         ax.set_xlabel(f1_name + " (scaled)")
         ax.set_ylabel(f2_name + " (scaled)")
         ax.set_title(f"{kernel.upper()} kernel, C={C}"
                      + ("" if kernel == "linear" else f", gamma={gamma}")
                      + (f", degree={degree}" if kernel == "poly" else ""))
-        ax.legend(loc="upper left")
+        for s in ["top", "right"]:
+            ax.spines[s].set_visible(False)
+        ax.legend(loc="upper left", fontsize=8)
+        fig.tight_layout()
         st.pyplot(fig)
         plt.close(fig)
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Train accuracy", f"{clf.score(Xs, y):.3f}")
-    m2.metric("Test accuracy", f"{clf.score(Xt, y_test):.3f}")
-    m3.metric("Test recall",
-              f"{recall_score(y_test, clf.predict(Xt)):.3f}")
-    m4.metric("Support vectors", int(len(clf.support_)))
-    st.caption("Only two features are used here so the boundary can be drawn "
-               "in 2D. A large gap between train and test accuracy indicates "
-               "overfitting.")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Train accuracy", f"{clf.score(Xs, y):.3f}")
+        m2.metric("Test accuracy", f"{clf.score(Xt, y_test):.3f}")
+        m3.metric("Test recall",
+                  f"{recall_score(y_test, clf.predict(Xt)):.3f}")
+        m4.metric("Support vectors", int(len(clf.support_)))
+        st.caption("Only two features are used so the boundary can be drawn "
+                   "in 2D. A large gap between train and test accuracy "
+                   "indicates overfitting.")
 
-# ---------------------------------------------------------------- Tab 3
+# ------------------------------------------------------------- Tab 3: Results
 with tab3:
     st.subheader("Kernel comparison (default settings: C=1, gamma=scale)")
     st.dataframe(compare_kernels(), hide_index=True)
 
     st.subheader("Final model on the held-out test set")
-    X_train, X_test, y_train, y_test = get_data()
-    model = load_model()
-    pred = model.predict(X_test)
-
+    fm = final_metrics()
     a, b, c, d = st.columns(4)
-    a.metric("Accuracy", f"{accuracy_score(y_test, pred):.3f}")
-    b.metric("Precision", f"{precision_score(y_test, pred):.3f}")
-    c.metric("Recall", f"{recall_score(y_test, pred):.3f}")
-    d.metric("F1-score", f"{f1_score(y_test, pred):.3f}")
-
-    cm = confusion_matrix(y_test, pred)
+    a.metric("Accuracy", f"{fm['Accuracy']:.3f}")
+    b.metric("Precision", f"{fm['Precision']:.3f}")
+    c.metric("Recall", f"{fm['Recall']:.3f}")
+    d.metric("F1-score", f"{fm['F1']:.3f}")
     st.write("Confusion matrix")
     st.dataframe(pd.DataFrame(
-        cm,
+        fm["cm"],
         index=["Actual Negative", "Actual Positive"],
         columns=["Predicted Negative", "Predicted Positive"]))
+    st.caption("The first table uses default settings; the second uses the "
+               "tuned configuration (RBF, C=100, gamma=0.001, balanced).")
 
-# ---------------------------------------------------------------- Tab 4
+# ------------------------------------------------------------- Tab 4: Tuning
 with tab4:
     st.subheader("GridSearchCV results (5-fold cross-validation)")
     try:
@@ -203,10 +351,13 @@ with tab4:
             f"gamma={best['gamma']}, class_weight={best['class_weight']} "
             f"| CV F1={best['cv_f1']:.3f}, CV recall={best['cv_recall']:.3f}, "
             f"CV accuracy={best['cv_accuracy']:.3f}")
-
         choice = st.selectbox("Filter by kernel",
                               ["all", "linear", "rbf", "poly"])
         shown = table if choice == "all" else table[table["kernel"] == choice]
         st.dataframe(shown.round(3), hide_index=True)
     except FileNotFoundError:
         st.warning("gridsearch_results.csv not found. Run grid_search.py first.")
+
+st.markdown('<p class="foot">Pima Indians Diabetes Dataset, Support Vector '
+            'Machine. For learning only; it does not replace professional '
+            'medical advice.</p>', unsafe_allow_html=True)
