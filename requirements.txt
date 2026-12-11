@@ -1,5 +1,7 @@
-﻿streamlit
+streamlit
 scikit-learn>=1.5,<1.11
 pandas
 numpy
 matplotlib
+xgboost
+lightgbm

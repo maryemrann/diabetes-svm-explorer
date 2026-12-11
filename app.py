@@ -218,8 +218,8 @@ st.markdown('<p class="hero-title">How risky is this profile?</p>'
             'change its mind. Educational tool, not a medical diagnosis.</p>',
             unsafe_allow_html=True)
 
-tab1, tab2, tab3, tab4 = st.tabs(
-    ["Predict", "Explore kernels", "Results", "Tuning"])
+tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    ["Predict", "Explore kernels", "Results", "Tuning", "Model comparison"])
 
 # ---------------------------------------------------------------- Tab 1: Predict
 with tab1:
@@ -422,6 +422,53 @@ with tab4:
         st.markdown(html_table(shown.round(3)), unsafe_allow_html=True)
     except FileNotFoundError:
         callout("gridsearch_results.csv not found. Run grid_search.py first.")
+
+# ------------------------------------------------------- Tab 5: Model comparison
+with tab5:
+    st.subheader("SVM vs modern models on several datasets")
+    try:
+        bench = pd.read_csv("benchmark_results.csv")
+        callout("Each model was tuned with RandomizedSearchCV (F1 score) and "
+                "evaluated once on a held-out 20% test set. SVM is the "
+                "baseline; Random Forest, XGBoost and LightGBM are the "
+                "newer tree-based models.")
+        sets = list(bench["dataset"].unique())
+        pick = st.selectbox("Dataset", sets)
+        part = bench[bench["dataset"] == pick]
+        metric_cols = ["accuracy", "precision", "recall", "f1", "roc_auc"]
+        show = part[["model"] + metric_cols + ["train_seconds"]].round(3)
+        st.markdown(html_table(show), unsafe_allow_html=True)
+
+        fig, ax = plt.subplots(figsize=(8, 3.4))
+        width = 0.8 / len(part)
+        palette = [BLUE, ORANGE, INK, "#2E9A6F", "#9A6FD0"]
+        for i, (_, row) in enumerate(part.iterrows()):
+            ax.bar(np.arange(len(metric_cols)) + i * width,
+                   [row[m] for m in metric_cols], width,
+                   label=row["model"], color=palette[i % len(palette)])
+        ax.set_xticks(np.arange(len(metric_cols)) + width * (len(part) - 1) / 2)
+        ax.set_xticklabels(["Accuracy", "Precision", "Recall", "F1", "ROC AUC"])
+        ax.set_ylim(0, 1.05)
+        ax.legend(fontsize=8, ncol=len(part))
+        ax.spines[["top", "right"]].set_visible(False)
+        st.pyplot(fig)
+        plt.close(fig)
+
+        slug = "".join(ch if ch.isalnum() else "_"
+                       for ch in pick.split(" (")[0]).lower()
+        left, right = st.columns(2)
+        for col, kind in ((left, "roc"), (right, "importance")):
+            path = f"benchmark_{slug}_{kind}.png"
+            try:
+                col.image(path)
+            except Exception:
+                pass
+        st.caption("Accuracy alone can mislead on imbalanced data, so "
+                   "recall, F1 and ROC AUC are shown next to it. SVM training "
+                   "time grows quickly with data size, so on large datasets "
+                   "it is trained on a sample.")
+    except FileNotFoundError:
+        callout("benchmark_results.csv not found. Run benchmark.py first.")
 
 st.markdown('<p class="foot">Pima Indians Diabetes Dataset, Support Vector '
             'Machine. For learning only; it does not replace professional '
