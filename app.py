@@ -20,6 +20,8 @@ from sklearn.metrics import (accuracy_score, precision_score, recall_score,
                              f1_score, confusion_matrix)
 from preprocess import load_data, get_splits, build_preprocessor
 import os
+import joblib
+import model_factory as mf
 from benchmark import (DATASETS as BENCH_DATASETS, load_dataset,
                        build_preprocessor as build_generic_preprocessor)
 
@@ -185,53 +187,21 @@ def available_models():
 def ds_split(ds):
     if ds == PIMA:
         return get_data()
-    X, y = load_dataset(BENCH_DATASETS[ds])
-    return train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
-
-
-def tuned_params(name, ds):
-    """Best parameters found by benchmark.py for this dataset, if present."""
-    try:
-        table = pd.read_csv("benchmark_results.csv")
-        row = table[(table["model"] == name)
-                    & (table["dataset"] == ds)].iloc[0]
-        return ast.literal_eval(row["best_params"])
-    except Exception:
-        return {}
+    return mf.split(ds)
 
 
 @st.cache_resource
 def load_named_model(ds, name):
-    """Train the chosen model on the chosen dataset's training split."""
+    """Load a saved model if models/ has one, otherwise train it now."""
     if ds == PIMA and name == "SVM (RBF)":
         return load_model()
-    X_train, _, y_train, _ = ds_split(ds)
-    pre = (build_preprocessor() if ds == PIMA
-           else build_generic_preprocessor(X_train))
-    pos_weight = float((y_train == 0).sum() / (y_train == 1).sum())
-    params = tuned_params(name, ds)
-    if name == "SVM (RBF)":
-        if len(X_train) > 10000:
-            X_train, _, y_train, _ = train_test_split(
-                X_train, y_train, train_size=10000, random_state=42,
-                stratify=y_train)
-        clf = SVC(kernel="rbf", class_weight="balanced", probability=True,
-                  random_state=42, **params)
-    elif name == "Random Forest":
-        clf = RandomForestClassifier(
-            n_estimators=300, class_weight="balanced_subsample",
-            random_state=42, n_jobs=-1, **params)
-    elif name == "XGBoost":
-        clf = XGBClassifier(scale_pos_weight=pos_weight, eval_metric="logloss",
-                            subsample=0.9, colsample_bytree=0.9,
-                            random_state=42, n_jobs=-1, verbosity=0, **params)
-    else:
-        clf = LGBMClassifier(scale_pos_weight=pos_weight, subsample=0.9,
-                             subsample_freq=1, colsample_bytree=0.9,
-                             random_state=42, n_jobs=-1, verbose=-1, **params)
-    model = Pipeline([("pre", pre), ("clf", clf)])
-    model.fit(X_train, y_train)
-    return model
+    path = mf.model_path(ds, name)
+    if os.path.exists(path):
+        try:
+            return joblib.load(path)
+        except Exception:
+            pass  # saved with another library version: train instead
+    return mf.build_model(ds, name, quick=True)
 
 
 @st.cache_data
@@ -370,6 +340,10 @@ with tab1:
             "chance that the patient has diabetes. Change the dataset or the "
             "model to see how different algorithms judge the same patient."
             + extra + " This is an educational estimate, not a diagnosis.")
+    if getattr(model, "quick_trained", False):
+        st.caption("A saved model was not available, so this model was "
+                   "trained quickly on a 20,000-patient sample. Results can "
+                   "differ slightly from the benchmark.")
     left, mid, right = st.columns([1.05, 2.3, 1.0], gap="medium")
 
     with left:

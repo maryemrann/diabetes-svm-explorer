@@ -3,3 +3,4 @@ __pycache__/
 *.joblib
 patch_app.py
 fix_app.py
+!models/*.joblib
