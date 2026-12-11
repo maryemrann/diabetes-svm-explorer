@@ -520,12 +520,49 @@ with tab2:
                    "indicates overfitting.")
 
 # ------------------------------------------------------------- Tab 3: Results
-with tab3:
-    st.subheader("Kernel comparison (default settings: C=1, gamma=scale)")
-    st.markdown(html_table(compare_kernels()), unsafe_allow_html=True)
+@st.cache_data
+def full_metrics(ds, name):
+    _, X_test, _, y_test = ds_split(ds)
+    pred = load_named_model(ds, name).predict(X_test)
+    return {
+        "Accuracy": accuracy_score(y_test, pred),
+        "Precision": precision_score(y_test, pred, zero_division=0),
+        "Recall": recall_score(y_test, pred),
+        "F1": f1_score(y_test, pred),
+        "cm": confusion_matrix(y_test, pred),
+        "n": len(y_test),
+    }
 
-    st.subheader("Final model on the held-out test set")
-    fm = final_metrics()
+
+def bench_table(ds):
+    try:
+        bench = pd.read_csv("benchmark_results.csv")
+        return bench[bench["dataset"] == ds]
+    except Exception:
+        return None
+
+
+with tab3:
+    st.subheader("Results on the held-out test set")
+    r_ds = st.selectbox("Dataset", available_datasets(), key="res_ds")
+    r_models = available_models()
+
+    part = bench_table(r_ds)
+    if part is not None and len(part):
+        st.markdown("**All models side by side** (from benchmark.py)")
+        cols = ["model", "accuracy", "precision", "recall", "f1", "roc_auc"]
+        st.markdown(html_table(part[cols].round(3)), unsafe_allow_html=True)
+        best_f1 = part.loc[part["f1"].idxmax()]
+        best_rc = part.loc[part["recall"].idxmax()]
+        callout(f"Best F1: {best_f1['model']} ({best_f1['f1']:.3f}). "
+                f"Best recall: {best_rc['model']} ({best_rc['recall']:.3f}). "
+                "Recall matters most in screening because a missed "
+                "diabetic patient is the costlier mistake.")
+
+    r_model = st.selectbox("Model for details", r_models, key="res_model")
+    fm = full_metrics(r_ds, r_model)
+    st.markdown(f"**{r_model} on {r_ds.split(' (')[0]}** "
+                f"({fm['n']:,} test patients)")
     a, b, c, d = st.columns(4)
     a.metric("Accuracy", f"{fm['Accuracy']:.3f}")
     b.metric("Precision", f"{fm['Precision']:.3f}")
@@ -537,26 +574,87 @@ with tab3:
         index=["Actual Negative", "Actual Positive"],
         columns=["Predicted Negative", "Predicted Positive"]), index=True),
         unsafe_allow_html=True)
-    st.caption("The first table uses default settings; the second uses the "
-               "tuned configuration (RBF, C=100, gamma=0.001, balanced).")
+    tn, fp, fn, tp = fm["cm"].ravel()
+    st.caption(f"Reading it: {tp} diabetic patients were caught (TP), "
+               f"{fn} were missed (FN), {fp} healthy patients got a false "
+               f"alarm (FP) and {tn} healthy patients were cleared (TN).")
+    if getattr(load_named_model(r_ds, r_model), "quick_trained", False):
+        st.caption("This model was trained quickly on a sample because no "
+                   "saved model was found, so numbers can differ slightly "
+                   "from the benchmark table.")
+
+    if r_ds == PIMA:
+        with st.expander("SVM kernel comparison on Pima "
+                         "(default settings: C=1, gamma=scale)"):
+            st.markdown(html_table(compare_kernels()), unsafe_allow_html=True)
+            st.caption("Default linear, RBF and polynomial kernels. The "
+                       "SVM above uses the tuned setup (RBF, C=100, "
+                       "gamma=0.001, balanced).")
 
 # ------------------------------------------------------------- Tab 4: Tuning
-with tab4:
-    st.subheader("GridSearchCV results (5-fold cross-validation)")
+def readable_params(txt):
     try:
-        table = pd.read_csv("gridsearch_results.csv")
-        best = table.iloc[0]
-        callout(
-            f"Best configuration: kernel={best['kernel']}, C={best['C']}, "
-            f"gamma={best['gamma']}, class_weight={best['class_weight']} "
-            f"| CV F1={best['cv_f1']:.3f}, CV recall={best['cv_recall']:.3f}, "
-            f"CV accuracy={best['cv_accuracy']:.3f}")
-        choice = st.selectbox("Filter by kernel",
-                              ["all", "linear", "rbf", "poly"])
-        shown = table if choice == "all" else table[table["kernel"] == choice]
-        st.markdown(html_table(shown.round(3)), unsafe_allow_html=True)
-    except FileNotFoundError:
-        callout("gridsearch_results.csv not found. Run grid_search.py first.")
+        d = ast.literal_eval(str(txt))
+        return ", ".join(f"{k.split('__')[-1]}={v}" for k, v in d.items())
+    except Exception:
+        return str(txt)
+
+
+with tab4:
+    st.subheader("Hyper-parameter tuning")
+    t_ds = st.selectbox("Dataset", available_datasets(), key="tune_ds")
+    part = bench_table(t_ds)
+    if part is not None and len(part):
+        n_cv = 5 if t_ds == PIMA else 3
+        st.markdown(
+            f"Every model was tuned with **RandomizedSearchCV** "
+            f"({n_cv}-fold cross-validation, scoring = F1). The table shows "
+            "the winning settings per model.")
+        tbl = pd.DataFrame({
+            "Model": part["model"],
+            "CV F1": part["cv_f1"].round(3),
+            "Best settings": part["best_params"].map(readable_params),
+            "Train time (s)": part["train_seconds"].round(0),
+        })
+        st.markdown(html_table(tbl), unsafe_allow_html=True)
+        top = part.loc[part["cv_f1"].idxmax()]
+        callout(f"Highest cross-validated F1: {top['model']} "
+                f"({top['cv_f1']:.3f}). CV F1 comes from the training data "
+                "only; the test-set scores are on the Results tab.")
+        st.markdown(
+            "- **C / gamma (SVM):** strictness and reach of the boundary.\n"
+            "- **n_estimators:** number of trees.\n"
+            "- **max_depth / num_leaves:** how complex each tree can get.\n"
+            "- **learning_rate (boosting):** how much each new tree corrects.\n"
+            "- **min_samples_leaf / subsample / colsample:** regularisation "
+            "that stops trees memorising the data.")
+        if t_ds == KAGGLE:
+            st.caption("SVM was tuned on a 10,000-row sample because its "
+                       "training time grows very quickly with data size.")
+    else:
+        callout("benchmark_results.csv not found. Run benchmark.py first.")
+
+    if t_ds == PIMA:
+        with st.expander("Detailed SVM GridSearchCV table (Pima, "
+                         "5-fold CV)"):
+            try:
+                table = pd.read_csv("gridsearch_results.csv")
+                best = table.iloc[0]
+                callout(
+                    f"Best configuration: kernel={best['kernel']}, "
+                    f"C={best['C']}, gamma={best['gamma']}, "
+                    f"class_weight={best['class_weight']} | CV F1="
+                    f"{best['cv_f1']:.3f}, CV recall={best['cv_recall']:.3f}, "
+                    f"CV accuracy={best['cv_accuracy']:.3f}")
+                choice = st.selectbox("Filter by kernel",
+                                      ["all", "linear", "rbf", "poly"])
+                shown = (table if choice == "all"
+                         else table[table["kernel"] == choice])
+                st.markdown(html_table(shown.round(3)),
+                            unsafe_allow_html=True)
+            except FileNotFoundError:
+                callout("gridsearch_results.csv not found. "
+                        "Run grid_search.py first.")
 
 # ------------------------------------------------------- Tab 5: Model comparison
 with tab5:
