@@ -1,13 +1,27 @@
+import ast
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 import streamlit as st
 from sklearn.svm import SVC
+from sklearn.ensemble import RandomForestClassifier
+try:
+    from xgboost import XGBClassifier
+except Exception:
+    XGBClassifier = None
+try:
+    from lightgbm import LGBMClassifier
+except Exception:
+    LGBMClassifier = None
 from sklearn.pipeline import Pipeline
+from sklearn.model_selection import train_test_split
 from sklearn.metrics import (accuracy_score, precision_score, recall_score,
                              f1_score, confusion_matrix)
 from preprocess import load_data, get_splits, build_preprocessor
+import os
+from benchmark import (DATASETS as BENCH_DATASETS, load_dataset,
+                       build_preprocessor as build_generic_preprocessor)
 
 st.set_page_config(page_title="Diabetes Risk Explorer", layout="wide")
 
@@ -31,6 +45,12 @@ header[data-testid="stHeader"] { background: transparent; }
 .block-container { padding-top: 2.2rem; max-width: 1280px; }
 h1, h2, h3, h4 { color: #2B2147; font-weight: 800; }
 .stApp p.hero-title { font-size: 2.3rem; font-weight: 800; margin: 0; line-height: 1.15; }
+.brand { display: flex; align-items: center; gap: 16px; margin: 4px 0 6px 0; }
+.stApp div.brand-logo { width: 56px; height: 56px; border-radius: 16px; background: #E8613B;
+  color: #FFFFFF !important; font-weight: 800; font-size: 30px; display: flex;
+  align-items: center; justify-content: center; flex: none; }
+.stApp span.chip { display: inline-block; background: #FCE9DF; color: #B9421F !important;
+  border-radius: 999px; padding: 3px 12px; font-weight: 800; font-size: .8rem; margin: 2px 6px 0 0; }
 .stApp p.hero-sub { font-size: 1.05rem; color: #5E5478; margin: 4px 0 18px 0; }
 button[data-baseweb="tab"] { font-weight: 700; font-size: 1rem; }
 .st-key-controls, .st-key-sidecard, .st-key-mapcard {
@@ -141,6 +161,87 @@ def load_model():
     return model
 
 
+PIMA = "Pima Indians (768 rows)"
+KAGGLE = "Diabetes Prediction (100k rows)"
+
+
+def available_datasets():
+    names = [PIMA]
+    if os.path.exists(BENCH_DATASETS[KAGGLE]["file"]):
+        names.append(KAGGLE)
+    return names
+
+
+def available_models():
+    names = ["SVM (RBF)", "Random Forest"]
+    if XGBClassifier is not None:
+        names.append("XGBoost")
+    if LGBMClassifier is not None:
+        names.append("LightGBM")
+    return names
+
+
+@st.cache_data
+def ds_split(ds):
+    if ds == PIMA:
+        return get_data()
+    X, y = load_dataset(BENCH_DATASETS[ds])
+    return train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
+
+
+def tuned_params(name, ds):
+    """Best parameters found by benchmark.py for this dataset, if present."""
+    try:
+        table = pd.read_csv("benchmark_results.csv")
+        row = table[(table["model"] == name)
+                    & (table["dataset"] == ds)].iloc[0]
+        return ast.literal_eval(row["best_params"])
+    except Exception:
+        return {}
+
+
+@st.cache_resource
+def load_named_model(ds, name):
+    """Train the chosen model on the chosen dataset's training split."""
+    if ds == PIMA and name == "SVM (RBF)":
+        return load_model()
+    X_train, _, y_train, _ = ds_split(ds)
+    pre = (build_preprocessor() if ds == PIMA
+           else build_generic_preprocessor(X_train))
+    pos_weight = float((y_train == 0).sum() / (y_train == 1).sum())
+    params = tuned_params(name, ds)
+    if name == "SVM (RBF)":
+        if len(X_train) > 10000:
+            X_train, _, y_train, _ = train_test_split(
+                X_train, y_train, train_size=10000, random_state=42,
+                stratify=y_train)
+        clf = SVC(kernel="rbf", class_weight="balanced", probability=True,
+                  random_state=42, **params)
+    elif name == "Random Forest":
+        clf = RandomForestClassifier(
+            n_estimators=300, class_weight="balanced_subsample",
+            random_state=42, n_jobs=-1, **params)
+    elif name == "XGBoost":
+        clf = XGBClassifier(scale_pos_weight=pos_weight, eval_metric="logloss",
+                            subsample=0.9, colsample_bytree=0.9,
+                            random_state=42, n_jobs=-1, verbosity=0, **params)
+    else:
+        clf = LGBMClassifier(scale_pos_weight=pos_weight, subsample=0.9,
+                             subsample_freq=1, colsample_bytree=0.9,
+                             random_state=42, n_jobs=-1, verbose=-1, **params)
+    model = Pipeline([("pre", pre), ("clf", clf)])
+    model.fit(X_train, y_train)
+    return model
+
+
+@st.cache_data
+def named_metrics(ds, name):
+    _, X_test, _, y_test = ds_split(ds)
+    pred = load_named_model(ds, name).predict(X_test)
+    return {"Accuracy": accuracy_score(y_test, pred),
+            "Recall": recall_score(y_test, pred)}
+
+
 @st.cache_data
 def final_metrics():
     _, X_test, _, y_test = get_data()
@@ -179,88 +280,149 @@ def probability(model, row):
     return float(model.predict_proba(row)[0, 1])
 
 
-def risk_map(model, row, glucose, bmi, X_train, y_train):
-    gx = np.linspace(40, 250, 70)
-    by = np.linspace(15, 60, 50)
+MAPS = {
+    PIMA: {"x": "Glucose", "y": "BMI", "xr": (40, 250), "yr": (15, 60),
+           "xl": "Glucose (mg/dL)", "yl": "BMI",
+           "whatif": [("Glucose -20", {"Glucose": -20}),
+                      ("BMI -5", {"BMI": -5}),
+                      ("Both", {"Glucose": -20, "BMI": -5})]},
+    KAGGLE: {"x": "blood_glucose_level", "y": "HbA1c_level",
+             "xr": (70, 300), "yr": (3.5, 9.0),
+             "xl": "Blood glucose (mg/dL)", "yl": "HbA1c (%)",
+             "whatif": [("Glucose -30", {"blood_glucose_level": -30}),
+                        ("HbA1c -1", {"HbA1c_level": -1.0}),
+                        ("Both", {"blood_glucose_level": -30,
+                                  "HbA1c_level": -1.0})]},
+}
+
+
+def risk_map(model, row, cfg, X_train, y_train):
+    gx = np.linspace(*cfg["xr"], 70)
+    by = np.linspace(*cfg["yr"], 50)
     GX, BY = np.meshgrid(gx, by)
     grid = pd.concat([row] * GX.size, ignore_index=True)
-    grid["Glucose"] = GX.ravel()
-    grid["BMI"] = BY.ravel()
+    grid[cfg["x"]] = GX.ravel()
+    grid[cfg["y"]] = BY.ravel()
     P = model.predict_proba(grid)[:, 1].reshape(GX.shape)
 
     fig, ax = plt.subplots(figsize=(7.4, 4.3))
-    ax.imshow(P, origin="lower", extent=[40, 250, 15, 60], aspect="auto",
-              cmap=RISK_CMAP, vmin=0, vmax=1)
-    ax.contour(GX, BY, P, levels=[0.5], colors=INK, linestyles="--",
-               linewidths=1.8)
-    neg = y_train.values == 0
-    ax.scatter(X_train["Glucose"][neg], X_train["BMI"][neg], s=16, c=BLUE,
+    ax.imshow(P, origin="lower", extent=[*cfg["xr"], *cfg["yr"]],
+              aspect="auto", cmap=RISK_CMAP, vmin=0, vmax=1)
+    if P.min() < 0.5 < P.max():
+        ax.contour(GX, BY, P, levels=[0.5], colors=INK, linestyles="--",
+                   linewidths=1.8)
+    pts = X_train.assign(_y=y_train.values)
+    if len(pts) > 700:
+        pts = pts.sample(700, random_state=1)
+    neg = pts["_y"].values == 0
+    ax.scatter(pts[cfg["x"]][neg], pts[cfg["y"]][neg], s=16, c=BLUE,
                edgecolor="white", linewidths=0.6, label="Negative patients")
-    ax.scatter(X_train["Glucose"][~neg], X_train["BMI"][~neg], s=16, c=ORANGE,
+    ax.scatter(pts[cfg["x"]][~neg], pts[cfg["y"]][~neg], s=16, c=ORANGE,
                edgecolor="white", linewidths=0.6, label="Positive patients")
-    ax.scatter([glucose], [bmi], marker="*", s=520, c="#2B2147",
-               edgecolor="white", linewidths=1.6, zorder=5,
-               label="This patient")
-    ax.set_xlim(40, 250)
-    ax.set_ylim(15, 60)
-    ax.set_xlabel("Glucose (mg/dL)")
-    ax.set_ylabel("BMI")
-    for s in ["top", "right"]:
-        ax.spines[s].set_visible(False)
+    ax.scatter([row[cfg["x"]].iloc[0]], [row[cfg["y"]].iloc[0]], marker="*",
+               s=520, c="#2B2147", edgecolor="white", linewidths=1.6,
+               zorder=5, label="This patient")
+    ax.set_xlim(*cfg["xr"])
+    ax.set_ylim(*cfg["yr"])
+    ax.set_xlabel(cfg["xl"])
+    ax.set_ylabel(cfg["yl"])
+    for sp in ["top", "right"]:
+        ax.spines[sp].set_visible(False)
     ax.legend(loc="upper left", frameon=True, fontsize=8)
     fig.tight_layout()
     return fig
 
 
 # --------------------------------------------------------------------- header
-st.markdown('<p class="hero-title">How risky is this profile?</p>'
-            '<p class="hero-sub">Play with the sliders and watch the model '
-            'change its mind. Educational tool, not a medical diagnosis.</p>',
-            unsafe_allow_html=True)
+st.markdown(
+    '<div class="brand"><div class="brand-logo">D</div><div>'
+    '<p class="hero-title">Diabetes Prediction Lab</p>'
+    '<p class="hero-sub">Compare SVM, Random Forest, XGBoost and LightGBM on '
+    'real patient data and watch the risk change live as you move the '
+    'sliders. Educational tool, not a medical diagnosis.</p></div></div>'
+    '<div style="margin-bottom:14px"><span class="chip">SVM</span>'
+    '<span class="chip">Random Forest</span><span class="chip">XGBoost</span>'
+    '<span class="chip">LightGBM</span><span class="chip">2 datasets</span>'
+    '</div>', unsafe_allow_html=True)
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs(
     ["Predict", "Explore kernels", "Results", "Tuning", "Model comparison"])
 
 # ---------------------------------------------------------------- Tab 1: Predict
 with tab1:
-    model = load_model()
-    X_train, X_test, y_train, y_test = get_data()
+    sel_a, sel_b = st.columns(2)
+    ds = sel_a.selectbox("Dataset", available_datasets(), key="predict_ds")
+    choice = sel_b.selectbox("Model used for the prediction",
+                             available_models(), key="predict_model")
+    X_train, X_test, y_train, y_test = ds_split(ds)
+    cfg = MAPS[ds]
+    with st.spinner("Training the selected model (first time only)..."):
+        model = load_named_model(ds, choice)
+    with st.expander("How is this prediction made?"):
+        extra = ("" if ds == PIMA else
+                 " On this large dataset the SVM is trained on a 10,000 "
+                 "patient sample because SVM training time grows very fast "
+                 "with data size.")
+        st.markdown(
+            f"The selected model (**{choice}**) was trained on "
+            f"{len(X_train):,} patients from the **{ds}** dataset. It reads "
+            "the patient values you set with the sliders and returns the "
+            "chance that the patient has diabetes. Change the dataset or the "
+            "model to see how different algorithms judge the same patient."
+            + extra + " This is an educational estimate, not a diagnosis.")
     left, mid, right = st.columns([1.05, 2.3, 1.0], gap="medium")
 
     with left:
         with st.container(key="controls"):
             st.subheader("Your patient")
-            glucose = st.slider("Glucose (mg/dL)", 40, 250, 120)
-            bmi = st.slider("BMI", 15.0, 60.0, 28.0, 0.5)
-            age = st.slider("Age (years)", 18, 90, 33)
-            bp = st.slider("Blood pressure (mm Hg)", 40, 140, 70)
-            ped = st.slider("Family history score", 0.0, 2.5, 0.4, 0.05)
-            with st.expander("More inputs"):
-                preg = st.number_input("Pregnancies", 0, 20, 1)
-                skin = st.slider("Skin thickness (mm)", 5, 100, 29)
-                skin_unknown = st.checkbox("Skin thickness unknown")
-                insulin = st.slider("Insulin (mu U/ml)", 10, 900, 125)
-                insulin_unknown = st.checkbox("Insulin unknown")
-
-    row = pd.DataFrame([{
-        "Pregnancies": preg,
-        "Glucose": glucose,
-        "BloodPressure": bp,
-        "SkinThickness": np.nan if skin_unknown else skin,
-        "Insulin": np.nan if insulin_unknown else insulin,
-        "BMI": bmi,
-        "DiabetesPedigreeFunction": ped,
-        "Age": age,
-    }], columns=FEATURES).astype(float)
+            if ds == PIMA:
+                glucose = st.slider("Glucose (mg/dL)", 40, 250, 120)
+                bmi = st.slider("BMI", 15.0, 60.0, 28.0, 0.5)
+                age = st.slider("Age (years)", 18, 90, 33)
+                bp = st.slider("Blood pressure (mm Hg)", 40, 140, 70)
+                ped = st.slider("Family history score", 0.0, 2.5, 0.4, 0.05)
+                with st.expander("More inputs"):
+                    preg = st.number_input("Pregnancies", 0, 20, 1)
+                    skin = st.slider("Skin thickness (mm)", 5, 100, 29)
+                    skin_unknown = st.checkbox("Skin thickness unknown")
+                    insulin = st.slider("Insulin (mu U/ml)", 10, 900, 125)
+                    insulin_unknown = st.checkbox("Insulin unknown")
+                row = pd.DataFrame([{
+                    "Pregnancies": preg, "Glucose": glucose,
+                    "BloodPressure": bp,
+                    "SkinThickness": np.nan if skin_unknown else skin,
+                    "Insulin": np.nan if insulin_unknown else insulin,
+                    "BMI": bmi, "DiabetesPedigreeFunction": ped, "Age": age,
+                }], columns=FEATURES).astype(float)
+            else:
+                glu = st.slider("Blood glucose (mg/dL)", 70, 300, 140)
+                hba1c = st.slider("HbA1c (%)", 3.5, 9.0, 5.7, 0.1)
+                bmi_k = st.slider("BMI", 10.0, 60.0, 27.0, 0.5)
+                age_k = st.slider("Age (years)", 1, 90, 40)
+                with st.expander("More inputs"):
+                    gender = st.selectbox(
+                        "Gender", sorted(X_train["gender"].unique()))
+                    smoking = st.selectbox(
+                        "Smoking history",
+                        sorted(X_train["smoking_history"].unique()))
+                    hyper = st.checkbox("Hypertension")
+                    heart = st.checkbox("Heart disease")
+                row = pd.DataFrame([{
+                    "gender": gender, "age": float(age_k),
+                    "hypertension": int(hyper), "heart_disease": int(heart),
+                    "smoking_history": smoking, "bmi": float(bmi_k),
+                    "HbA1c_level": float(hba1c),
+                    "blood_glucose_level": float(glu),
+                }])[X_train.columns]
 
     p = probability(model, row)
     positive = int(model.predict(row)[0]) == 1
     color = ORANGE if positive else "#2F8F6B"
     bg = "#FFE9DC" if positive else "#E3F4EC"
     label = "Diabetes Positive" if positive else "Diabetes Negative"
-    msg = ("The model leans positive. Drag glucose or BMI down and watch the "
+    msg = ("The model leans positive. Move the sliders down and watch the "
            "star slide toward the blue side." if positive else
-           "The model leans negative. Push glucose or BMI up and watch the "
+           "The model leans negative. Push the sliders up and watch the "
            "star move toward the orange side.")
 
     with mid:
@@ -272,40 +434,39 @@ with tab1:
             f'<span class="pct-label">risk</span></div></div>'
             f'<div><span class="pill" style="background:{color}">{label}'
             f'</span><p class="risk-msg">{msg}</p>'
-            f'<span class="risk-note">Estimated probability from the model '
-            f'(Platt scaling). Not a medically validated risk score, and it '
+            f'<span class="risk-note">Estimated probability from the '
+            f'selected model. Not a medically validated risk score, and it '
             f'may not always agree exactly with the predicted class.</span>'
             f'</div></div>', unsafe_allow_html=True)
 
         with st.container(key="mapcard"):
             st.subheader("Where the star lands")
-            fig = risk_map(model, row, glucose, bmi, X_train, y_train)
+            fig = risk_map(model, row, cfg, X_train, y_train)
             st.pyplot(fig)
             plt.close(fig)
-            st.caption("Glucose across, BMI up. The dashed line is the 50% "
-                       "risk line. Only two features are drawn; the other "
-                       "six stay at this patient's values.")
+            st.caption(f"{cfg['xl']} across, {cfg['yl']} up. The dashed line "
+                       "is the 50% risk line. Only two features are drawn; "
+                       "the other features stay at this patient's values.")
 
     with right:
-        def variant(**changes):
+        def variant(changes):
             r = row.copy()
-            for k, v in changes.items():
-                r[k] = v
+            for col, delta in changes.items():
+                lo, hi = (cfg["xr"] if col == cfg["x"] else cfg["yr"])
+                r[col] = min(hi, max(lo, r[col].iloc[0] + delta))
             return probability(model, r)
 
-        p_g = variant(Glucose=max(40, glucose - 20))
-        p_b = variant(BMI=max(15, bmi - 5))
-        p_both = variant(Glucose=max(40, glucose - 20), BMI=max(15, bmi - 5))
-        fm = final_metrics()
+        probs = [(name, variant(ch)) for name, ch in cfg["whatif"]]
+        fm = named_metrics(ds, choice)
+        model_label = ("RBF, C 100, balanced"
+                       if (choice == "SVM (RBF)" and ds == PIMA) else choice)
+        rows_html = "".join(
+            f'<div class="row"><span>{n}</span><b>{v * 100:.0f}%</b></div>'
+            for n, v in probs)
         with st.container(key="sidecard"):
             st.subheader("What if...")
             st.markdown(
-                f'<div class="row"><span>Glucose -20</span>'
-                f'<b>{p_g * 100:.0f}%</b></div>'
-                f'<div class="row"><span>BMI -5</span>'
-                f'<b>{p_b * 100:.0f}%</b></div>'
-                f'<div class="row"><span>Both</span>'
-                f'<b>{p_both * 100:.0f}%</b></div>'
+                rows_html +
                 f'<hr style="border:none;border-top:2px solid #F6DCCB;'
                 f'margin:14px 0">'
                 f'<h4 style="margin:0 0 10px 0">Report card</h4>'
@@ -316,8 +477,8 @@ with tab1:
                 f'accuracy</div><div class="stat-val">'
                 f'{fm["Accuracy"] * 100:.0f}%</div></div>'
                 f'<div class="stat"><div class="stat-label">Model</div>'
-                f'<div style="font-weight:800">RBF, C 100, balanced</div>'
-                f'</div>', unsafe_allow_html=True)
+                f'<div style="font-weight:800">{model_label}</div></div>',
+                unsafe_allow_html=True)
 
 # ------------------------------------------------------- Tab 2: Explore kernels
 with tab2:
@@ -470,6 +631,6 @@ with tab5:
     except FileNotFoundError:
         callout("benchmark_results.csv not found. Run benchmark.py first.")
 
-st.markdown('<p class="foot">Pima Indians Diabetes Dataset, Support Vector '
-            'Machine. For learning only; it does not replace professional '
+st.markdown('<p class="foot">Datasets: Pima Indians Diabetes and Diabetes Prediction (Kaggle). '
+            'For learning only; it does not replace professional '
             'medical advice.</p>', unsafe_allow_html=True)
