@@ -4,3 +4,5 @@ __pycache__/
 patch_app.py
 fix_app.py
 !models/*.joblib
+
+report_assets/
