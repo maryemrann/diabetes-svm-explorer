@@ -705,4 +705,4 @@ with tab5:
 
 st.markdown('<p class="foot">Datasets: Pima Indians Diabetes and Diabetes Prediction (Kaggle). '
             'For learning only; it does not replace professional '
-            'medical advice.</p>', unsafe_allow_html=True)
+            'medical advice.<br><strong>Developed by Maheer Khan and Maryam Imran</strong></p>', unsafe_allow_html=True)
